@@ -183,3 +183,8 @@ Sem a opção, a alternativa é desligar a divisão antes de aceitar o aviso, ou
 - A TV é detectada como o primeiro monitor real conectado à placa NVIDIA, ou o primeiro monitor real se não houver.
 - Vídeos com proteção de cópia (DRM) ficam pretos nas partes virtuais: use a parte real para eles.
 - A captura das partes virtuais roda a até 60 fps.
+
+## Licença
+
+[MIT](LICENSE). Os drivers de monitor virtual (Virtual Display Driver e Parsec Virtual Display Driver) são
+projetos separados, com licenças próprias, e não fazem parte deste repositório.
