@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>teste-tela-cheia</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #12141a; color: #eceef3; font: 28px/1.4 "Segoe UI", sans-serif; }
+  #box { position: fixed; inset: 0; border: 8px solid #38c878; box-sizing: border-box; display: grid; place-items: center; text-align: center; }
+  .corner { position: fixed; width: 60px; height: 60px; background: #4084ff; }
+</style>
+</head>
+<body>
+<div id="box"><div id="info"></div></div>
+<div class="corner" style="left:0;top:0"></div>
+<div class="corner" style="right:0;top:0"></div>
+<div class="corner" style="left:0;bottom:0"></div>
+<div class="corner" style="right:0;bottom:0"></div>
+<script>
+  function show() {
+    const fs = document.fullscreenElement ? "sim" : (innerHeight === screen.height ? "F11" : "não");
+    info.innerHTML = `janela: ${innerWidth}×${innerHeight}<br>tela: ${screen.width}×${screen.height}<br>tela cheia: ${fs}`;
+    document.title = `teste-tela-cheia ${innerWidth}x${innerHeight}`;
+  }
+  addEventListener("resize", show);
+  document.addEventListener("fullscreenchange", show);
+  document.addEventListener("keydown", e => { if (e.key === "f") document.documentElement.requestFullscreen(); });
+  show();
+</script>
+</body>
+</html>
