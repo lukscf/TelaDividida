@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 
 namespace TelaDividida;
 
@@ -21,6 +21,11 @@ static class Program
             case "--list": Log.W("list" + Environment.NewLine + Layout.Describe()); return 0;
             case "--watchdog": return Watchdog(int.Parse(args[1]));
             case "--stop": return SplitControl.Stop() ? 0 : 1;
+            case "--aviso":
+                Log.W("aviso shown");
+                MessageBox.Show("A imagem de uma das telas virtuais travou e não voltou, então o Tela Dividida desligou e devolveu a TV ao normal.\n\nPode religar pelo atalho \"Tela Dividida\" quando quiser.",
+                    "Tela Dividida desligou", MessageBoxButtons.OK, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly);
+                return 0;
             case "--parsec-test":
                 using (var p = ParsecVdd.Open())
                 {
@@ -55,6 +60,8 @@ static class Program
         using var stopEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Config.StopEventName);
 
         Log.W("==== start ====");
+        // Under a CPU at 100% a normal-priority capture starves and the picture (and the cursor drawn in it) stalls.
+        try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.AboveNormal; } catch (Exception e) { Log.W("priority: " + e.Message); }
         Geometry g;
         ParsecVdd? parsec = null;
         try
@@ -102,6 +109,7 @@ static class Program
         NotifyIcon? tray = null;
         HotkeyWindow? hk = null;
         RegisteredWaitHandle? stopWait = null;
+        string? gaveUp = null;
         // one capture window per virtual piece; the first one is the app's main form, the others are owned by it
         var virtuals = g.Virtuals.ToList();
         var overlays = virtuals.Select((t, i) => new OverlayForm(g, t, i < g.Reservations.Count ? g.Reservations[i] : null)).ToList();
@@ -137,6 +145,18 @@ static class Program
                 {
                     foreach (var o in overlays) o.KeepOnTop();
                     if (++ticks % 5 == 0) Log.W("stats " + string.Join(" | ", overlays.Select(o => o.TakeStats(10))));
+                    OverlayForm.SimulateStall = File.Exists(Path.Combine(Log.Dir, "simular-trava"));
+                    if (gaveUp != null) return;
+                    foreach (var o in overlays)
+                    {
+                        var why = o.CheckHealth();
+                        if (why == null) continue;
+                        // The picture of a virtual piece froze and could not be revived: go back to the normal screen.
+                        gaveUp = why;
+                        Log.W("health: giving up -> " + why);
+                        form.BeginInvoke(form.Close);
+                        break;
+                    }
                 };
                 timer.Start();
             };
@@ -155,6 +175,10 @@ static class Program
         }
         try { File.WriteAllText(Path.Combine(Log.Dir, $"clean-{Environment.ProcessId}"), ""); } catch { }
         Log.W("==== clean exit ====");
+        // Tell the person why the split went away (separate process: this one must exit and free the mutex).
+        if (gaveUp != null)
+            try { Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--aviso") { UseShellExecute = false }); Log.W("aviso launched"); }
+            catch (Exception e) { Log.W("aviso launch failed: " + e.Message); }
         return 0;
     }
 

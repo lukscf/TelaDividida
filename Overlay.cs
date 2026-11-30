@@ -40,8 +40,8 @@ public sealed class OverlayForm : Form
     {
         long f = Frames - _statFrames; _statFrames = Frames;
         double tickMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-        string s = $"{_tile.Name}: {f / seconds:F1} fps, copy {(f > 0 ? StatCopyTicks * tickMs / f : 0):F2} ms, present {(f > 0 ? StatPresentTicks * tickMs / f : 0):F2} ms, max gap {StatGapMax:F0} ms";
-        StatCopyTicks = StatPresentTicks = 0; StatGapMax = 0;
+        string s = $"{_tile.Name}: {f / seconds:F1} fps, copy {(f > 0 ? StatCopyTicks * tickMs / f : 0):F2} ms, present {(f > 0 ? StatPresentTicks * tickMs / f : 0):F2} ms, max gap {StatGapMax:F0} ms, reopens {_reopens}";
+        StatCopyTicks = StatPresentTicks = 0; StatGapMax = 0; _reopens = 0;
         return s;
     }
 
@@ -204,18 +204,63 @@ public sealed class OverlayForm : Form
 
         _item = ItemForMonitor(_tile.Mon);
         Log.W($"capture item {_item.DisplayName} {_item.Size.Width}x{_item.Size.Height}");
-        _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(_winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, _item.Size);
+        OpenSession();
+    }
+
+    void OpenSession()
+    {
+        _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(_winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, _item!.Size);
         _pool.FrameArrived += OnFrame;
         _session = _pool.CreateCaptureSession(_item);
         _session.IsCursorCaptureEnabled = true;
         try { _session.IsBorderRequired = false; } catch (Exception e) { Log.W("border flag: " + e.Message); }
+        _lastFrameAt = Environment.TickCount64;
         _session.StartCapture();
+    }
+
+    // ---- capture health ----
+    // Windows only sends a frame when something changes, so silence alone is not a failure. A fresh capture session
+    // always delivers one frame right away, so after a quiet spell we reopen the session: a frame means "just idle",
+    // no frame means the capture died. If it stays dead, or a frame callback hangs, the split is turned off so the
+    // TV goes back to normal instead of showing a frozen picture (the cursor lives in that picture).
+    const long QuietMs = 5000, HungMs = 5000;
+    const int MaxFailedReopens = 3;
+    long _lastFrameAt = Environment.TickCount64, _inFrameSince;
+    int _failedReopens, _reopens;
+    /// <summary>Test switch: drop every frame, as if the capture had died.</summary>
+    public static bool SimulateStall;
+
+    /// <summary>Called every 2 s from the UI thread. Returns a reason when the split must be turned off.</summary>
+    public string? CheckHealth()
+    {
+        long now = Environment.TickCount64;
+        long inFrame = Interlocked.Read(ref _inFrameSince);
+        if (inFrame != 0 && now - inFrame > HungMs) return $"{_tile.Name}: quadro travado há {(now - inFrame) / 1000} s";
+        if (now - Interlocked.Read(ref _lastFrameAt) < QuietMs) { _failedReopens = 0; return null; }
+        if (_failedReopens >= MaxFailedReopens) return $"{_tile.Name}: captura parada, {MaxFailedReopens} reaberturas sem imagem";
+        _failedReopens++;
+        _reopens++;
+        if (!Monitor.TryEnter(_gate, 1000)) return $"{_tile.Name}: captura presa (lock)";
+        try
+        {
+            _session?.Dispose(); _session = null;
+            _pool?.Dispose(); _pool = null;
+            if (_item == null || _item.Size.Width <= 0) _item = ItemForMonitor(_tile.Mon);
+            OpenSession();
+            _lastFrameAt = now - QuietMs; // only a real frame proves it is alive
+        }
+        catch (Exception e) { Log.W($"{_tile.Name}: reopen failed: {e.Message}"); }
+        finally { Monitor.Exit(_gate); }
+        return null;
     }
 
     void OnFrame(Direct3D11CaptureFramePool sender, object args)
     {
+        Interlocked.Exchange(ref _inFrameSince, Environment.TickCount64);
         try
         {
+            if (SimulateStall) { using var _ = sender.TryGetNextFrame(); return; }
+            Interlocked.Exchange(ref _lastFrameAt, Environment.TickCount64);
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             using var frame = sender.TryGetNextFrame();
             if (frame == null) return;
@@ -241,20 +286,27 @@ public sealed class OverlayForm : Form
                 sender.Recreate(_winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, frame.ContentSize);
         }
         catch (Exception e) { Log.W("frame error: " + e.Message); }
+        finally { Interlocked.Exchange(ref _inFrameSince, 0); }
     }
 
     protected override void OnPaintBackground(PaintEventArgs e) { /* swap chain owns the pixels */ }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        lock (_gate)
+        // A hung frame callback holds the gate: skip the cleanup rather than hang the shutdown (the process exits anyway).
+        if (Monitor.TryEnter(_gate, 1000))
         {
-            _session?.Dispose(); _session = null;
-            _pool?.Dispose(); _pool = null;
-            _swap?.Dispose(); _swap = null;
-            _ctx?.Dispose(); _ctx = null;
-            _device?.Dispose(); _device = null;
+            try
+            {
+                _session?.Dispose(); _session = null;
+                _pool?.Dispose(); _pool = null;
+                _swap?.Dispose(); _swap = null;
+                _ctx?.Dispose(); _ctx = null;
+                _device?.Dispose(); _device = null;
+            }
+            finally { Monitor.Exit(_gate); }
         }
+        else Log.W($"{_tile.Name}: cleanup skipped, frame callback stuck");
         UnregisterAppBar();
         base.OnFormClosed(e);
     }
