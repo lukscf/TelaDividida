@@ -16,6 +16,33 @@ public sealed class WindowFitter : IDisposable
     static readonly HashSet<string> Skip = new(StringComparer.OrdinalIgnoreCase)
     { "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "TelaDividida" };
 
+    /// <summary>Screenshot tools: their selection overlay covers each monitor whole and draws a frozen picture of it.
+    /// Squeezing it into the real piece shrinks that picture (the whole TV shows up small), so they are left alone.</summary>
+    static readonly HashSet<string> SkipProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SnippingTool", "ScreenClippingHost", "ScreenSketch", "ShareX", "Greenshot", "Lightshot",
+        "Snagit32", "SnagitCapture", "PowerToys.ScreenRuler", "PowerToys.TextExtractor", "PowerToys.ColorPickerUI",
+    };
+    readonly Dictionary<uint, bool> _pidSkip = new();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+
+    bool IsCaptureTool(IntPtr hwnd)
+    {
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        if (pid == 0) return false;
+        lock (_pidSkip)
+        {
+            if (_pidSkip.TryGetValue(pid, out bool skip)) return skip;
+            try { using var p = System.Diagnostics.Process.GetProcessById((int)pid); skip = SkipProcesses.Contains(p.ProcessName); }
+            catch { skip = false; }
+            if (_pidSkip.Count > 500) _pidSkip.Clear(); // pids get reused; keep the cache small
+            _pidSkip[pid] = skip;
+            return skip;
+        }
+    }
+
     public WindowFitter(Geometry g, IntPtr self)
     {
         _g = g; _self = self; _proc = OnEvent;
@@ -45,6 +72,7 @@ public sealed class WindowFitter : IDisposable
             var sb = new StringBuilder(64); N.GetClassName(hwnd, sb, 64);
             if (Skip.Contains(sb.ToString())) return;
             if (N.MonitorFromWindow(hwnd, N.MONITOR_DEFAULTTONEAREST) != _g.TvMon) return;
+            if (IsCaptureTool(hwnd)) return;
 
             N.GetWindowRect(hwnd, out var r);
             if (N.DwmGetWindowAttribute(hwnd, N.DWMWA_EXTENDED_FRAME_BOUNDS, out RECT vis, 16) != 0) vis = r;
