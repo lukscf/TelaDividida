@@ -43,6 +43,15 @@ public sealed class WindowFitter : IDisposable
         }
     }
 
+    /// <summary>A notification banner: a CoreWindow of the shell host (ShellExperienceHost).</summary>
+    bool IsToast(IntPtr hwnd, string cls)
+    {
+        if (cls != "Windows.UI.Core.CoreWindow") return false;
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        try { using var p = System.Diagnostics.Process.GetProcessById((int)pid); return p.ProcessName.Equals("ShellExperienceHost", StringComparison.OrdinalIgnoreCase); }
+        catch { return false; }
+    }
+
     public WindowFitter(Geometry g, IntPtr self)
     {
         _g = g; _self = self; _proc = OnEvent;
@@ -83,6 +92,17 @@ public sealed class WindowFitter : IDisposable
 
             bool fullscreen = r.Left <= _g.Tv.Left && r.Top <= _g.Tv.Top && r.Right >= _g.Tv.Right && r.Bottom >= _g.Tv.Bottom;
             uint flags = N.SWP_NOZORDER | N.SWP_NOACTIVATE;
+            if (IsToast(hwnd, sb.ToString()))
+            {
+                // Notification banners (Chrome, Slack...) open at the corner of the whole TV, under the overlay, and slide
+                // in by growing: catching one mid-slide and setting its size froze it as a thin sliver. Shift it sideways
+                // only, keeping its distance from the right edge, and let the shell finish the animation.
+                if (vis.Right <= s.Right + 1) return;
+                int dx = _g.Tv.Right - s.Right;
+                N.SetWindowPos(hwnd, IntPtr.Zero, r.Left - dx, r.Top, 0, 0, flags | N.SWP_NOSIZE);
+                Log.W($"fit toast {vis} -> x={r.Left - dx}");
+                return;
+            }
             if (fullscreen)
             {
                 // SWP_NOSENDCHANGING: browsers in fullscreen (Chrome, Edge) veto size changes in WM_WINDOWPOSCHANGING
